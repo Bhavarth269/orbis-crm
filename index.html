@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Orbis CRM home-screen app v1.2.1. People sign in with their login ID and password. -->
+<!-- Orbis CRM home-screen app v1.2.2. People sign in with their login ID and password. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -568,7 +568,7 @@ window.CRM_CONFIG = {
   WHATSAPP_ON_PC: "web",
   // Login IDs ("sandip") are kept in Supabase Auth as sandip@<LOGIN_DOMAIN>; nothing is emailed there.
   LOGIN_DOMAIN: "crm.orbisprocess.com",
-  VERSION: "1.2.1",
+  VERSION: "1.2.2",
 };
 </script>
 <script>
@@ -1196,7 +1196,7 @@ async function viewSync() {
 }
 
 /* ---------------- WhatsApp all: queue messages for the office PC to send ---------------- */
-// The office PC extension sends them one by one (40-90 s apart, max 25 a day, 9 am - 8 pm) from its WhatsApp Web.
+// The office PC extension sends them one by one (about 5 s apart, max 25 a day, 9 am - 8 pm) from its WhatsApp Web.
 const WA_CLOSED = ["won", "lost", "junk"];
 const waTargets = (rows) => rows.filter((l) => l.mobile && !WA_CLOSED.includes(l.status));
 function waBarHtml(rows, desk) {
@@ -1228,7 +1228,7 @@ async function waAll() {
     <p class="s">Each lead gets the message for its stage: ${Object.entries(kinds).map(([k, n]) => `${n} × ${esc(KN[k] || k)}`).join(", ")}.</p>
     <div class="waprev"><span class="muted">First message, to ${esc(targets[0].buyer_name || "")}:</span><p>${esc(ex.text)}</p></div>
     <ul class="wainfo">
-      <li>Sent from the office PC's WhatsApp Web, one at a time, 40–90 seconds apart, between 9 am and 8 pm.</li>
+      <li>Sent from the office PC's WhatsApp Web, one at a time, about 5 seconds apart, between 9 am and 8 pm.</li>
       <li>Today: ${w.sentToday} of ${w.limit} sent${w.queued ? `, ${w.queued} already waiting` : ""}. About ${Math.min(left, targets.length)} more can go today; the rest continue tomorrow.</li>
       <li>Leads messaged in the last 3 days, and closed leads (Won, Lost, Junk), are skipped.</li>
       <li>Keep Chrome and WhatsApp Web open on the office PC. Each message is logged in the lead's History.</li>
@@ -1278,7 +1278,7 @@ async function waRenderProgress(first) {
   else if (w.kickAt) line = "Starting within about 30 seconds…";
   else if (nextIn != null && nextIn > 0) line = `Next message in about ${nextIn} s.`;
   else line = "Next message within about 30 seconds.";
-  const doneBy = waiting.length && inHours && !w.paused ? (() => { const n = Math.min(waiting.length, leftToday); const t = new Date(Date.now() + n * 95_000); return n ? ` · ${n === waiting.length ? "all" : n} done by about ${tm(t)}` : ""; })() : "";
+  const doneBy = waiting.length && inHours && !w.paused ? (() => { const n = Math.min(waiting.length, leftToday); const t = new Date(Date.now() + n * 15_000); return n ? ` · ${n === waiting.length ? "all" : n} done by about ${tm(t)}` : ""; })() : "";
   const row = (q, st, cls, when) => { const l = lead(q.lead_id); return `<li class="wq ${cls}"><span class="wq-s">${st}</span><span class="wq-n">${esc(l.buyer_name || "Lead")}<small>${esc([l.product, l.city].filter(Boolean).join(" · "))}${q.error ? " · " + esc(q.error) : ""}</small></span><span class="wq-t">${esc(when || "")}</span></li>`; };
   const items = [
     ...(sending ? [row(sending, "Sending", "now", tm(sending.picked_at))] : []),
