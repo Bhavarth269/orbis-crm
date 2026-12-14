@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Orbis CRM home-screen app v1.2.0. People sign in with their login ID and password. -->
+<!-- Orbis CRM home-screen app v1.2.1. People sign in with their login ID and password. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -568,7 +568,7 @@ window.CRM_CONFIG = {
   WHATSAPP_ON_PC: "web",
   // Login IDs ("sandip") are kept in Supabase Auth as sandip@<LOGIN_DOMAIN>; nothing is emailed there.
   LOGIN_DOMAIN: "crm.orbisprocess.com",
-  VERSION: "1.2.0",
+  VERSION: "1.2.1",
 };
 </script>
 <script>
@@ -1240,10 +1240,13 @@ async function waAll() {
       const items = targets.map((l) => { const m = waText(l); return { lead_id: l.id, phone: waNum(l.mobile), body: m.text, kind: m.key }; });
       const r = await api.waQueue(items);
       toast(`${r.queued} queued for WhatsApp${r.skipped ? ` · ${r.skipped} skipped (messaged recently or already waiting)` : ""}`);
+      waNowHere();        // this PC's extension starts at once
       waStatSheet();      // show the live progress straight away
     } catch (x) { toast(x.message); $("#waGo").disabled = false; }
   };
 }
+// When the CRM is open in the office PC's Chrome, the extension listens here and starts at once.
+function waNowHere() { try { window.postMessage({ type: "orbis-wa-now" }, "*"); } catch {} }
 // Live progress of the WhatsApp queue: refreshes every 5 s while open.
 let waTimer = 0;
 async function waStatSheet() {
@@ -1754,7 +1757,7 @@ document.addEventListener("click", async (e) => {
   if (a === "wa-all") return waAll();
   if (a === "wa-stat") return waStatSheet();
   if (a === "wa-pause") { try { await api.waPause(el.dataset.on === "1"); await waRenderProgress(false); } catch (x) { toast(x.message); } return; }
-  if (a === "wa-kick") { el.disabled = true; try { await api.waKick(); toast("The office PC starts sending within about 30 seconds"); await waRenderProgress(false); } catch (x) { toast(x.message); el.disabled = false; } return; }
+  if (a === "wa-kick") { el.disabled = true; try { await api.waKick(); waNowHere(); toast(document.documentElement.dataset.orbisSync ? "Sending now" : "The office PC starts sending within about 30 seconds"); setTimeout(() => waRenderProgress(false), 1500); } catch (x) { toast(x.message); el.disabled = false; } return; }
   if (a === "wa-cancel") { if (!confirm("Remove all waiting WhatsApp messages? Already sent ones stay sent.")) return;
     try { const r = await api.waCancel(); toast(`${r.cancelled} removed from the queue`); await waRenderProgress(false); } catch (x) { toast(x.message); } return; }
   if (a === "tm-create") { const id0 = (el.dataset.n || "").trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9._-]/g, "");
