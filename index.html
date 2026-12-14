@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Orbis CRM home-screen app v1.1.0. People sign in with their login ID and password. -->
+<!-- Orbis CRM home-screen app v1.2.0. People sign in with their login ID and password. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -520,6 +520,18 @@ button.me:hover{background:#EEF1F5}
 .waprev p{margin:4px 0 0;white-space:pre-wrap}
 .wainfo{margin:10px 0 0;padding-left:18px;font-size:13px;color:#475266}
 .wainfo li{margin:3px 0}
+
+/* v1.2: WhatsApp progress */
+.wq-bar{height:8px;background:#EEF1F5;border-radius:99px;overflow:hidden;margin:10px 0 6px}
+.wq-bar span{display:block;height:100%;background:#1F8F55;transition:width .4s}
+.wq-line{margin:6px 0 0;font-weight:500}.wq-line.warn{color:#7A4F00}
+.wq-list{list-style:none;margin:8px 0 0;padding:0;max-height:46vh;overflow:auto;border-top:1px solid #E1E6EE}
+.wq{display:grid;grid-template-columns:78px 1fr auto;gap:8px;align-items:center;padding:8px 2px;border-bottom:1px solid #EEF1F5;font-size:13px}
+.wq-s{font:600 11px var(--body,Poppins),sans-serif;text-transform:uppercase;letter-spacing:.02em;border-radius:4px;padding:3px 6px;text-align:center}
+.wq.ok .wq-s{background:#E2F4EA;color:#0D6B40}.wq.wait .wq-s{background:#EEF1F5;color:#475266}
+.wq.now .wq-s{background:#E8EFFD;color:#203A6B}.wq.bad .wq-s{background:#FDECEA;color:#8A1C12}.wq.skip .wq-s{background:#F5F7FA;color:#6B7486}
+.wq-n small{display:block;color:#6B7486;font-size:12px}
+.wq-t{color:#6B7486;font-size:12px;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -556,7 +568,7 @@ window.CRM_CONFIG = {
   WHATSAPP_ON_PC: "web",
   // Login IDs ("sandip") are kept in Supabase Auth as sandip@<LOGIN_DOMAIN>; nothing is emailed there.
   LOGIN_DOMAIN: "crm.orbisprocess.com",
-  VERSION: "1.1.0",
+  VERSION: "1.2.0",
 };
 </script>
 <script>
@@ -804,6 +816,8 @@ function crmActions(call) {
     async waStatus() { return call("waStatus"); },
     async waCancel() { return call("waCancel"); },
     async waPause(paused) { return call("waPause", { paused }); },
+    async waList() { return call("waList"); },
+    async waKick() { return call("waKick"); },
     onNewLead() {},
   };
 }
@@ -1188,7 +1202,7 @@ const waTargets = (rows) => rows.filter((l) => l.mobile && !WA_CLOSED.includes(l
 function waBarHtml(rows, desk) {
   if (!api.waQueue) return "";
   const n = waTargets(rows).length, w = S.waStat;
-  const st = w ? `${w.queued ? w.queued + " waiting · " : ""}${w.sentToday}/${w.limit} sent today${w.paused ? " · paused" : ""}` : "";
+  const st = w ? `${w.queued ? w.queued + " waiting · " : ""}${w.sentToday}/${w.limit} sent today${w.paused ? " · paused" : ""} · View` : "";
   const warn = w && (w.paused || /signed out|did not load|not reached/i.test(w.lastStatus || ""));
   return `<div class="wabar ${desk ? "d" : ""}">
     <button class="btn sm wa-all" data-act="wa-all" ${n ? "" : "disabled"} title="Queue the right WhatsApp message to every lead in this list">${I.wa}<span>WhatsApp all (${n})</span></button>
@@ -1225,25 +1239,64 @@ async function waAll() {
     try {
       const items = targets.map((l) => { const m = waText(l); return { lead_id: l.id, phone: waNum(l.mobile), body: m.text, kind: m.key }; });
       const r = await api.waQueue(items);
-      closeSheet();
       toast(`${r.queued} queued for WhatsApp${r.skipped ? ` · ${r.skipped} skipped (messaged recently or already waiting)` : ""}`);
-      waLoadStatus();
+      waStatSheet();      // show the live progress straight away
     } catch (x) { toast(x.message); $("#waGo").disabled = false; }
   };
 }
+// Live progress of the WhatsApp queue: refreshes every 5 s while open.
+let waTimer = 0;
 async function waStatSheet() {
-  await waLoadStatus();
-  const w = S.waStat; if (!w) return;
-  const seen = w.lastSeen ? ago(w.lastSeen) : "never";
-  const name = (id) => { const l = S.leads.find((x) => x.id === id); return l ? (l.buyer_name || l.product || "lead") : "lead"; };
-  openSheet(`<h3>WhatsApp sending</h3>
-    <dl class="kv"><dt>Sent today</dt><dd>${w.sentToday} of ${w.limit}</dd><dt>Waiting</dt><dd>${w.queued}</dd>
-      <dt>Office PC</dt><dd>${esc(w.lastStatus || "—")} · checked ${esc(seen)}</dd><dt>Status</dt><dd>${w.paused ? "<b>Paused</b>" : "On"}</dd></dl>
-    ${w.failedToday && w.failedToday.length ? `<p class="s" style="margin-top:10px"><b>Not sent today</b></p><ul class="wainfo">${w.failedToday.map((f) => `<li>${esc(name(f.lead_id))}: ${esc(f.error || "failed")}</li>`).join("")}</ul>` : ""}
-    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
-      <button class="btn" data-act="wa-pause" data-on="${w.paused ? 0 : 1}">${w.paused ? "Resume sending" : "Pause sending"}</button>
-      ${w.queued ? `<button class="btn" data-act="wa-cancel">Remove ${w.queued} waiting</button>` : ""}
-      <button class="btn" data-act="closesheet">Close</button></div>`);
+  clearInterval(waTimer);
+  await waRenderProgress(true);
+  waTimer = setInterval(() => { if (!$("#waProg")) return clearInterval(waTimer); waRenderProgress(false); }, 5000);
+}
+async function waRenderProgress(first) {
+  let w, list;
+  try { [w, list] = await Promise.all([api.waStatus(), api.waList()]); } catch (x) { if (first) toast(x.message); return; }
+  S.waStat = w;
+  const lead = (id) => S.leads.find((x) => x.id === id) || {};
+  const tm = (t) => t ? new Date(t).toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit", hour12: true }).toLowerCase() : "";
+  const waiting = list.filter((q) => q.status === "queued"), sending = list.find((q) => q.status === "sending");
+  const sent = list.filter((q) => q.status === "sent"), failed = list.filter((q) => q.status === "failed"), skipped = list.filter((q) => q.status === "cancelled");
+  const total = waiting.length + (sending ? 1 : 0) + sent.length + failed.length;
+  const pct = total ? Math.round(((sent.length + failed.length) / total) * 100) : 0;
+  const ist = new Date(Date.now() + 330 * 60_000).getUTCHours(), inHours = ist >= 9 && ist < 20;
+  const leftToday = Math.max(0, w.limit - w.sentToday);
+  const nextIn = w.nextAt ? Math.round((new Date(w.nextAt) - Date.now()) / 1000) : null;
+  const pcSeen = w.lastSeen ? (Date.now() - new Date(w.lastSeen)) / 60000 : 999;
+  let line;
+  if (w.paused) line = "Paused. Press Start sending now to continue.";
+  else if (!waiting.length && !sending) line = sent.length ? "All done for now." : "Nothing waiting. Use WhatsApp all on a list to queue messages.";
+  else if (pcSeen > 3) line = "The office PC is not answering (last seen " + ago(w.lastSeen || 0) + "). Open Chrome there with WhatsApp Web signed in.";
+  else if (!inHours) line = "Sending resumes at 9 am.";
+  else if (!leftToday) line = `Today's limit of ${w.limit} is reached; the rest go tomorrow from 9 am.`;
+  else if (sending) line = "Sending to " + (lead(sending.lead_id).buyer_name || "a lead") + " now…";
+  else if (w.kickAt) line = "Starting within about 30 seconds…";
+  else if (nextIn != null && nextIn > 0) line = `Next message in about ${nextIn} s.`;
+  else line = "Next message within about 30 seconds.";
+  const doneBy = waiting.length && inHours && !w.paused ? (() => { const n = Math.min(waiting.length, leftToday); const t = new Date(Date.now() + n * 95_000); return n ? ` · ${n === waiting.length ? "all" : n} done by about ${tm(t)}` : ""; })() : "";
+  const row = (q, st, cls, when) => { const l = lead(q.lead_id); return `<li class="wq ${cls}"><span class="wq-s">${st}</span><span class="wq-n">${esc(l.buyer_name || "Lead")}<small>${esc([l.product, l.city].filter(Boolean).join(" · "))}${q.error ? " · " + esc(q.error) : ""}</small></span><span class="wq-t">${esc(when || "")}</span></li>`; };
+  const items = [
+    ...(sending ? [row(sending, "Sending", "now", tm(sending.picked_at))] : []),
+    ...waiting.map((q) => row(q, "Waiting", "wait", "")),
+    ...[...sent].reverse().map((q) => row(q, "Sent", "ok", tm(q.sent_at))),
+    ...failed.map((q) => row(q, "Not sent", "bad", tm(q.picked_at || q.created_at))),
+    ...skipped.slice(-10).map((q) => row(q, "Skipped", "skip", "")),
+  ].join("");
+  const html = `<div id="waProg"><h3>WhatsApp sending</h3>
+    <p class="s"><b>${sent.length}</b> sent · <b>${waiting.length + (sending ? 1 : 0)}</b> waiting${failed.length ? ` · <b>${failed.length}</b> not sent` : ""} · ${w.sentToday}/${w.limit} today${doneBy}</p>
+    <div class="wq-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+    <p class="wq-line ${w.paused || pcSeen > 3 ? "warn" : ""}">${esc(line)}</p>
+    <p class="muted" style="margin:2px 0 0;font-size:12px">Office PC: ${esc(w.lastStatus || "—")} · checked ${esc(w.lastSeen ? ago(w.lastSeen) : "never")}</p>
+    <div class="row" style="gap:8px;margin:12px 0 4px;flex-wrap:wrap">
+      ${waiting.length ? `<button class="btn pri" data-act="wa-kick">${w.paused ? "Resume and start now" : "Start sending now"}</button>` : ""}
+      ${!w.paused && (waiting.length || sending) ? `<button class="btn" data-act="wa-pause" data-on="1">Pause</button>` : ""}
+      ${waiting.length ? `<button class="btn" data-act="wa-cancel">Remove ${waiting.length} waiting</button>` : ""}
+      <button class="btn" data-act="closesheet">Close</button></div>
+    <ul class="wq-list">${items || '<li class="muted">No messages today.</li>'}</ul></div>`;
+  if (first || !$("#waProg")) openSheet(html); else $("#waProg").outerHTML = html;
+  document.querySelectorAll(".wastat").forEach((b) => { const t = b.closest(".wabar"); if (t) t.outerHTML = waBarHtml(isDesk() ? deskRows() : (S.listRows || []), isDesk()); });
 }
 
 /* ---------------- team & logins (admin) ---------------- */
@@ -1700,9 +1753,10 @@ document.addEventListener("click", async (e) => {
   if (a === "mypw") return changeMyPassword();
   if (a === "wa-all") return waAll();
   if (a === "wa-stat") return waStatSheet();
-  if (a === "wa-pause") { try { await api.waPause(el.dataset.on === "1"); await waStatSheet(); } catch (x) { toast(x.message); } return; }
+  if (a === "wa-pause") { try { await api.waPause(el.dataset.on === "1"); await waRenderProgress(false); } catch (x) { toast(x.message); } return; }
+  if (a === "wa-kick") { el.disabled = true; try { await api.waKick(); toast("The office PC starts sending within about 30 seconds"); await waRenderProgress(false); } catch (x) { toast(x.message); el.disabled = false; } return; }
   if (a === "wa-cancel") { if (!confirm("Remove all waiting WhatsApp messages? Already sent ones stay sent.")) return;
-    try { const r = await api.waCancel(); toast(`${r.cancelled} removed from the queue`); await waStatSheet(); } catch (x) { toast(x.message); } return; }
+    try { const r = await api.waCancel(); toast(`${r.cancelled} removed from the queue`); await waRenderProgress(false); } catch (x) { toast(x.message); } return; }
   if (a === "tm-create") { const id0 = (el.dataset.n || "").trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9._-]/g, "");
     const lid = prompt(`Login ID for ${el.dataset.n}:`, id0); if (!lid) return;
     try { showPassword(await api.createLogin({ profile_id: id, login_id: lid })); viewTeam(); } catch (x) { toast(x.message); } return; }
