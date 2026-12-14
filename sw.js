@@ -1,6 +1,6 @@
-// Orbis CRM service worker v1.0.0: keeps the app itself on the phone so it opens instantly.
+// Orbis CRM service worker v1.1.0: keeps the app itself on the phone so it opens instantly.
 // Lead data is never cached: every list and lead comes live from the CRM.
-const C = "orbis-crm-1.0.0";
+const C = "orbis-crm-1.1.0";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(C).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== C).map((k) => caches.delete(k))))); self.clients.claim(); });

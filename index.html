@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Orbis CRM home-screen app v1.0.0. People sign in with their login ID and password. -->
+<!-- Orbis CRM home-screen app v1.1.0. People sign in with their login ID and password. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -507,6 +507,19 @@ td .src{display:table;margin-top:4px}
 .tm-add{display:grid;gap:4px;max-width:420px}
 button.me{background:none;border:0;font:inherit;color:inherit;cursor:pointer;padding:6px 8px;border-radius:8px}
 button.me:hover{background:#EEF1F5}
+
+/* v1.1: WhatsApp all */
+.wabar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.wabar.d{margin:0 0 0 6px}
+.wa-all{display:inline-flex;align-items:center;gap:6px;color:#0D6B40;border-color:#B9E2CA;background:#fff}
+.wa-all svg{width:16px;height:16px}
+.wa-all:hover:not(:disabled){background:#E2F4EA}
+.wastat{border:0;background:#EEF1F5;color:#475266;font:500 12px var(--body,Poppins),sans-serif;border-radius:999px;padding:6px 10px;cursor:pointer}
+.wastat.warn{background:#FFF1D6;color:#7A4F00}
+.waprev{background:#F5F7FA;border:1px solid #E1E6EE;border-radius:10px;padding:10px 12px;margin-top:10px}
+.waprev p{margin:4px 0 0;white-space:pre-wrap}
+.wainfo{margin:10px 0 0;padding-left:18px;font-size:13px;color:#475266}
+.wainfo li{margin:3px 0}
 </style>
 </head>
 <body>
@@ -543,7 +556,7 @@ window.CRM_CONFIG = {
   WHATSAPP_ON_PC: "web",
   // Login IDs ("sandip") are kept in Supabase Auth as sandip@<LOGIN_DOMAIN>; nothing is emailed there.
   LOGIN_DOMAIN: "crm.orbisprocess.com",
-  VERSION: "1.0.0",
+  VERSION: "1.1.0",
 };
 </script>
 <script>
@@ -786,6 +799,11 @@ function crmActions(call) {
     async createLogin(o) { return call("createLogin", o); },
     async resetPassword(profile_id) { return call("resetPassword", { profile_id }); },
     async setActive(profile_id, active) { return call("setActive", { profile_id, active }); },
+    // WhatsApp send queue (sent by the office PC extension)
+    async waQueue(items) { return call("waQueue", { items }); },
+    async waStatus() { return call("waStatus"); },
+    async waCancel() { return call("waCancel"); },
+    async waPause(paused) { return call("waPause", { paused }); },
     onNewLead() {},
   };
 }
@@ -894,7 +912,7 @@ function callBtns(l, big) {
     ${l.mobile ? `<a class="btn wa" href="${esc(waLink(l))}" ${waTarget()} data-act="wa" data-id="${esc(l.id)}">${I.wa}WhatsApp</a>` : ""}`;
 }
 
-function waLink(l) {
+function waText(l) {
   const first = (l.buyer_name && l.buyer_name !== "IndiaMART Buyer") ? l.buyer_name.split(" ")[0] : "Sir/Madam";
   const T = CFG.WHATSAPP_TEMPLATES || {}, q = S.lastQuote && S.lastQuote[l.id];
   const key = ["quotation_sent", "negotiation"].includes(l.status) ? (q && q.quote_no ? "quoted" : "quoted_noref")
@@ -904,7 +922,11 @@ function waLink(l) {
     me: (S.me && S.me.full_name) || "", company: CFG.COMPANY || "",
     quote: q ? q.quote_no + (q.rev ? " R" + q.rev : "") : "", quote_date: q && q.quote_date ? shortDate(q.quote_date) : "",
     po: l.po_no ? " (PO " + l.po_no + ")" : "" };
-  const txt = (T[key] || T.other || CFG.WHATSAPP_TEMPLATE || "").replace(/\{(\w+)\}/g, (m, k) => (k in fill ? fill[k] : m));
+  const text = (T[key] || T.other || CFG.WHATSAPP_TEMPLATE || "").replace(/\{(\w+)\}/g, (m, k) => (k in fill ? fill[k] : m));
+  return { text, key };
+}
+function waLink(l) {
+  const txt = waText(l).text;
   const num = waNum(l.mobile), t = encodeURIComponent(txt);
   if (waMode() === "app") return `whatsapp://send?phone=${num}&text=${t}`;          // WhatsApp Desktop app
   if (waMode() === "web") return `https://web.whatsapp.com/send?phone=${num}&text=${t}`; // one reused WhatsApp Web tab
@@ -941,6 +963,7 @@ function viewList() {
   const f = FILTERS.find((x) => x[0] === S.filter) || FILTERS[0];
   const rows = mine.filter(f[2]).filter((l) => !q || [l.product, l.buyer_name, l.company, l.city, l.state, l.mobile, l.im_query_id].some((v) => (v || "").toLowerCase().includes(q)));
   if (S.filter === "due") rows.sort((a, b) => new Date(a.next_followup_at) - new Date(b.next_followup_at));
+  S.listRows = rows;
   const nCall = mine.filter(toCall).length, nDue = mine.filter(isDue).length, nOver = mine.filter(isOverdue).length;
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const nToday = mine.filter((l) => new Date(l.received_at) >= today).length;
@@ -960,6 +983,7 @@ function viewList() {
         <button class="chip" data-act="mine" aria-pressed="${S.mine}">Mine</button>
         ${FILTERS.map(([k, n, fn]) => `<button class="chip" data-act="filter" data-f="${k}" aria-pressed="${S.filter === k}">${n} ${mine.filter(fn).length}</button>`).join("")}
       </div>
+      ${waBarHtml(rows)}
     </div>
     <main class="list">${rows.length ? rows.map(leadCard).join("") : `<p class="empty">${S.leads.length ? "No leads in this view." : "No leads yet. They appear here within about a minute of reaching IndiaMART Lead Manager."}</p>`}</main>
   </div>`;
@@ -1157,6 +1181,71 @@ async function viewSync() {
   </div>`;
 }
 
+/* ---------------- WhatsApp all: queue messages for the office PC to send ---------------- */
+// The office PC extension sends them one by one (40-90 s apart, max 25 a day, 9 am - 8 pm) from its WhatsApp Web.
+const WA_CLOSED = ["won", "lost", "junk"];
+const waTargets = (rows) => rows.filter((l) => l.mobile && !WA_CLOSED.includes(l.status));
+function waBarHtml(rows, desk) {
+  if (!api.waQueue) return "";
+  const n = waTargets(rows).length, w = S.waStat;
+  const st = w ? `${w.queued ? w.queued + " waiting · " : ""}${w.sentToday}/${w.limit} sent today${w.paused ? " · paused" : ""}` : "";
+  const warn = w && (w.paused || /signed out|did not load|not reached/i.test(w.lastStatus || ""));
+  return `<div class="wabar ${desk ? "d" : ""}">
+    <button class="btn sm wa-all" data-act="wa-all" ${n ? "" : "disabled"} title="Queue the right WhatsApp message to every lead in this list">${I.wa}<span>WhatsApp all (${n})</span></button>
+    ${w ? `<button class="wastat ${warn ? "warn" : ""}" data-act="wa-stat" title="WhatsApp queue">${esc(st)}</button>` : ""}</div>`;
+}
+async function waLoadStatus() {
+  if (!api.waStatus) return;
+  try { S.waStat = await api.waStatus(); } catch { return; }
+  document.querySelectorAll(".wastat").forEach((b) => { const t = b.closest(".wabar"); if (t) t.outerHTML = waBarHtml(isDesk() ? deskRows() : (S.listRows || []), isDesk()); });
+}
+async function waAll() {
+  const rows = isDesk() ? deskRows() : (S.listRows || []);
+  const targets = waTargets(rows);
+  if (!targets.length) return toast("No open leads with a mobile number in this list.");
+  await waLoadStatus();
+  const w = S.waStat || { sentToday: 0, limit: 25, queued: 0 };
+  const left = Math.max(0, w.limit - w.sentToday - w.queued);
+  const ex = waText(targets[0]);
+  const kinds = {}; targets.forEach((l) => { const k = waText(l).key; kinds[k] = (kinds[k] || 0) + 1; });
+  const KN = { ask: "ask for requirement details", qualified: "quotation being prepared", quoted: "quotation follow-up", quoted_noref: "quotation follow-up",
+    won: "thank you for the order", other: "general message" };
+  openSheet(`<h3>WhatsApp ${targets.length} lead${targets.length > 1 ? "s" : ""}</h3>
+    <p class="s">Each lead gets the message for its stage: ${Object.entries(kinds).map(([k, n]) => `${n} × ${esc(KN[k] || k)}`).join(", ")}.</p>
+    <div class="waprev"><span class="muted">First message, to ${esc(targets[0].buyer_name || "")}:</span><p>${esc(ex.text)}</p></div>
+    <ul class="wainfo">
+      <li>Sent from the office PC's WhatsApp Web, one at a time, 40–90 seconds apart, between 9 am and 8 pm.</li>
+      <li>Today: ${w.sentToday} of ${w.limit} sent${w.queued ? `, ${w.queued} already waiting` : ""}. About ${Math.min(left, targets.length)} more can go today; the rest continue tomorrow.</li>
+      <li>Leads messaged in the last 3 days, and closed leads (Won, Lost, Junk), are skipped.</li>
+      <li>Keep Chrome and WhatsApp Web open on the office PC. Each message is logged in the lead's History.</li>
+    </ul>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn pri" id="waGo">Queue ${targets.length} message${targets.length > 1 ? "s" : ""}</button><button class="btn" data-act="closesheet">Cancel</button></div>`);
+  $("#waGo").onclick = async () => {
+    $("#waGo").disabled = true;
+    try {
+      const items = targets.map((l) => { const m = waText(l); return { lead_id: l.id, phone: waNum(l.mobile), body: m.text, kind: m.key }; });
+      const r = await api.waQueue(items);
+      closeSheet();
+      toast(`${r.queued} queued for WhatsApp${r.skipped ? ` · ${r.skipped} skipped (messaged recently or already waiting)` : ""}`);
+      waLoadStatus();
+    } catch (x) { toast(x.message); $("#waGo").disabled = false; }
+  };
+}
+async function waStatSheet() {
+  await waLoadStatus();
+  const w = S.waStat; if (!w) return;
+  const seen = w.lastSeen ? ago(w.lastSeen) : "never";
+  const name = (id) => { const l = S.leads.find((x) => x.id === id); return l ? (l.buyer_name || l.product || "lead") : "lead"; };
+  openSheet(`<h3>WhatsApp sending</h3>
+    <dl class="kv"><dt>Sent today</dt><dd>${w.sentToday} of ${w.limit}</dd><dt>Waiting</dt><dd>${w.queued}</dd>
+      <dt>Office PC</dt><dd>${esc(w.lastStatus || "—")} · checked ${esc(seen)}</dd><dt>Status</dt><dd>${w.paused ? "<b>Paused</b>" : "On"}</dd></dl>
+    ${w.failedToday && w.failedToday.length ? `<p class="s" style="margin-top:10px"><b>Not sent today</b></p><ul class="wainfo">${w.failedToday.map((f) => `<li>${esc(name(f.lead_id))}: ${esc(f.error || "failed")}</li>`).join("")}</ul>` : ""}
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" data-act="wa-pause" data-on="${w.paused ? 0 : 1}">${w.paused ? "Resume sending" : "Pause sending"}</button>
+      ${w.queued ? `<button class="btn" data-act="wa-cancel">Remove ${w.queued} waiting</button>` : ""}
+      <button class="btn" data-act="closesheet">Close</button></div>`);
+}
+
 /* ---------------- team & logins (admin) ---------------- */
 async function viewTeam() {
   const head = `<header class="bar"><button class="iconbtn" data-act="back" aria-label="Back">${I.back}</button><h1>Team &amp; logins</h1></header>`;
@@ -1309,7 +1398,7 @@ function tableHtml() {
   const arrow = (k) => S.sort.k === k ? (S.sort.d > 0 ? " ▲" : " ▼") : "";
   const base = deskBase(), srcN = (k) => base.filter((l) => (l.query_type || "B") === k).length;
   const srcSel = `<select class="srcsel" id="srcsel" aria-label="Source"><option value="">All sources</option>${Object.entries(SOURCE).filter(([k]) => srcN(k)).map(([k, n]) => `<option value="${k}" ${S.src === k ? "selected" : ""}>${esc(n)} (${srcN(k)})</option>`).join("")}</select>`;
-  return `<div class="tbar"><div class="chips">${f}${tags}</div>${srcSel}<span class="muted">${rows.length} shown</span>
+  return `<div class="tbar"><div class="chips">${f}${tags}</div>${srcSel}<span class="muted">${rows.length} shown</span>${waBarHtml(rows, true)}
       <button class="chip" data-act="charts" aria-pressed="${S.charts}">${S.charts ? "Hide charts" : "Show charts"}</button></div>
     <div class="tscroll" id="tscroll"><table class="lt">
       <thead><tr>${COLS.map(([k, n]) => `<th class="${k === "mobile" ? "col-mob" : ""}"><button data-act="sort" data-k="${k}">${n}${arrow(k)}</button></th>`).join("")}</tr></thead>
@@ -1609,6 +1698,11 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (a === "mypw") return changeMyPassword();
+  if (a === "wa-all") return waAll();
+  if (a === "wa-stat") return waStatSheet();
+  if (a === "wa-pause") { try { await api.waPause(el.dataset.on === "1"); await waStatSheet(); } catch (x) { toast(x.message); } return; }
+  if (a === "wa-cancel") { if (!confirm("Remove all waiting WhatsApp messages? Already sent ones stay sent.")) return;
+    try { const r = await api.waCancel(); toast(`${r.cancelled} removed from the queue`); await waStatSheet(); } catch (x) { toast(x.message); } return; }
   if (a === "tm-create") { const id0 = (el.dataset.n || "").trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9._-]/g, "");
     const lid = prompt(`Login ID for ${el.dataset.n}:`, id0); if (!lid) return;
     try { showPassword(await api.createLogin({ profile_id: id, login_id: lid })); viewTeam(); } catch (x) { toast(x.message); } return; }
@@ -1659,6 +1753,7 @@ async function refresh() {
   S.leads = leads; S.quotes = qs || [];
   S.lastQuote = {}; for (const q of S.quotes) S.lastQuote[q.lead_id] = q;   // ordered oldest -> newest
   api.syncInfo().then((i) => { S.syncState = i.state; S.syncDot = syncHealth(i.state).cls; if ($("#spill")) $("#spill").innerHTML = syncPill(); }).catch(() => {});
+  waLoadStatus();
 }
 async function boot() {
   S.team = await api.team();
