@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Orbis CRM home-screen app v1.2.2. People sign in with their login ID and password. -->
+<!-- Orbis CRM home-screen app v1.3.0. People sign in with their login ID and password. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -532,6 +532,13 @@ button.me:hover{background:#EEF1F5}
 .wq.now .wq-s{background:#E8EFFD;color:#203A6B}.wq.bad .wq-s{background:#FDECEA;color:#8A1C12}.wq.skip .wq-s{background:#F5F7FA;color:#6B7486}
 .wq-n small{display:block;color:#6B7486;font-size:12px}
 .wq-t{color:#6B7486;font-size:12px;white-space:nowrap}
+
+/* v1.3: no response stage, editable history notes */
+.chp.c-warn{background:#FFF1D6;color:#7A4F00}
+.linkbtn{background:none;border:0;padding:0;font:inherit;color:#2E5AA8;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.linkbtn:focus-visible{outline:2px solid #2E5AA8;outline-offset:2px;border-radius:2px}
+.act-edit{margin:6px 0 4px}.act-edit textarea{width:100%;min-height:72px;height:auto;padding:8px 10px;resize:vertical}
+.act-note{white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -553,6 +560,8 @@ window.CRM_CONFIG = {
   WHATSAPP_TEMPLATES: {
     ask: "Namaste {name}, this is {me} from {company}, Ahmedabad. We received your IndiaMART requirement for {product}. " +
       "Could you share the material, capacity (TPH) and conveying length/height so we can send you a quotation?",
+    nudge: "Namaste {name}, this is {me} from {company}. We had contacted you about your requirement for {product} but have not heard back. " +
+      "Is the requirement still open? Please share a convenient time to talk, or reply here with the details.",
     qualified: "Namaste {name}, this is {me} from {company}. Thank you for sharing the details of your {product} requirement. " +
       "We are preparing the quotation and will send it shortly. Please let us know if anything else should be included.",
     quoted: "Namaste {name}, this is {me} from {company}. Following up on our quotation {quote} dated {quote_date} for the {product}. " +
@@ -568,7 +577,7 @@ window.CRM_CONFIG = {
   WHATSAPP_ON_PC: "web",
   // Login IDs ("sandip") are kept in Supabase Auth as sandip@<LOGIN_DOMAIN>; nothing is emailed there.
   LOGIN_DOMAIN: "crm.orbisprocess.com",
-  VERSION: "1.2.2",
+  VERSION: "1.3.0",
 };
 </script>
 <script>
@@ -610,7 +619,7 @@ const sstore = { get(k) { try { return JSON.parse(sessionStorage.getItem(k)); } 
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2600); }
 
 const STATUS = [
-  ["new", "New"], ["contacted", "Contacted"], ["interested", "Qualified"], ["quotation_sent", "Quotation sent"],
+  ["new", "New"], ["contacted", "Contacted"], ["no_response", "No response"], ["interested", "Qualified"], ["quotation_sent", "Quotation sent"],
   ["negotiation", "Negotiation"], ["won", "Won"], ["lost", "Lost"], ["not_reachable", "Not reachable"], ["junk", "Junk / wrong no."],
 ];
 const STATUS_L = Object.fromEntries(STATUS);
@@ -719,6 +728,7 @@ function demoApi() {
     async addActivity(a) { const r = { id: "a" + Math.random(), user_id: me.id, created_at: new Date().toISOString(), ...a };
       acts.push(r); const l = leads.find((x) => x.id === a.lead_id); if (l) { l.last_activity_at = r.created_at; if (a.kind === "call") l.call_count++; } return r; },
     async updateLead(id, patch) { const l = leads.find((x) => x.id === id); Object.assign(l, patch); return wait(l); },
+    async updateActivity(id, note) { const r = acts.find((x) => x.id === id); r.note = note; r.meta = { ...(r.meta || {}), edited_at: new Date().toISOString() }; return wait(r); },
     async quotes(id) { return wait(quotes.filter((q) => q.lead_id === id).slice().reverse()); },
     async quoteSummary() { return wait(quotes.slice()); },
     async addQuote(q) { const r = { id: "q" + Math.random(), quote_date: new Date().toISOString().slice(0, 10), created_at: new Date().toISOString(), ...q }; quotes.push(r); return r; },
@@ -800,6 +810,7 @@ function crmActions(call) {
     async getLead(id) { return call("getLead", { id }); },
     async activities(id) { return call("activities", { id }); },
     async addActivity(a) { return call("addActivity", { activity: a }); },
+    async updateActivity(id, note) { return call("updateActivity", { id, note }); },
     async updateLead(id, patch) { return call("updateLead", { id, patch }); },
     async syncInfo() { return call("syncInfo"); },
     async quotes(id) { return call("quotes", { id }); },
@@ -864,6 +875,7 @@ const srcOf = (l) => SOURCE[l.query_type] || "BuyLead";
 const FILTERS = [
   ["tocall", "Not called", toCall],
   ["due", "Follow-ups due", isDue],
+  ["no_response", "No response", (l) => l.status === "no_response"],
   ["hot", "Hot", (l) => l.priority === "hot" && !CLOSED.has(l.status)],
   ["active", "Open", (l) => !CLOSED.has(l.status)],
   ["quotation_sent", "Quoted", (l) => l.status === "quotation_sent" || l.status === "negotiation"],
@@ -931,6 +943,7 @@ function waText(l) {
   const T = CFG.WHATSAPP_TEMPLATES || {}, q = S.lastQuote && S.lastQuote[l.id];
   const key = ["quotation_sent", "negotiation"].includes(l.status) ? (q && q.quote_no ? "quoted" : "quoted_noref")
     : l.status === "interested" ? "qualified" : l.status === "won" ? "won"
+    : l.status === "no_response" ? "nudge"
     : ["new", "contacted", "not_reachable"].includes(l.status) ? "ask" : "other";
   const fill = { name: first, product: l.orbis_product && l.orbis_product !== "Not our product" ? l.orbis_product.toLowerCase() : (l.product || "your requirement"),
     me: (S.me && S.me.full_name) || "", company: CFG.COMPANY || "",
@@ -1116,6 +1129,7 @@ function wireDetail() {   // show/hide lost and won fields with the stage
 async function viewLead(id) {
   app().innerHTML = `<header class="bar"><button class="iconbtn" data-act="back" aria-label="Back">${I.back}</button><h1>Loading…</h1></header>`;
   const [l, acts, qs] = await Promise.all([api.getLead(id), api.activities(id), api.quotes(id).catch(() => [])]);
+  S.acts = acts;
   if (!l) { app().innerHTML = `<header class="bar"><button class="iconbtn" data-act="back" aria-label="Back">${I.back}</button><h1>Not found</h1></header>`; return; }
   const cl = S.leads.find((x) => x.id === id); if (cl) Object.assign(cl, l); S.cur = l;
   app().innerHTML = `${demoBanner()}
@@ -1139,8 +1153,35 @@ function actRow(a) {
   else if (a.kind === "edit") t = `Details updated: ${esc(((a.meta && a.meta.fields) || []).join(", "))}`;
   else t = esc(a.note || "");
   const showNote = a.note && !["system", "status", "edit"].includes(a.kind);
-  return `<li class="k-${esc(a.kind)}"><span class="ic">${ic}</span><div><div>${t}</div>${showNote ? `<div>${esc(a.note)}</div>` : ""}
-    <div class="when">${esc(fmtDT(a.created_at))}${a.user_id ? " · " + esc(teamName(a.user_id)) : ""}</div></div></li>`;
+  const auto = a.meta && a.meta.auto;
+  const canEdit = NOTE_KINDS.includes(a.kind) && !auto && S.me && (a.user_id === S.me.id || S.me.role === "admin");
+  const edited = a.meta && a.meta.edited_at ? ` · edited ${esc(fmtDT(a.meta.edited_at))}` : "";
+  return `<li class="k-${esc(a.kind)}" data-aid="${esc(a.id)}"><span class="ic">${ic}</span><div class="act-b"><div>${t}</div>${showNote ? `<div class="act-note">${esc(a.note)}</div>` : ""}
+    <div class="when">${esc(fmtDT(a.created_at))}${a.user_id ? " · " + esc(teamName(a.user_id)) : ""}${edited}${canEdit ? ` · <button class="linkbtn" data-act="act-edit" data-id="${esc(a.id)}">${a.note ? "Edit note" : "Add note"}</button>` : ""}</div></div></li>`;
+}
+
+// history entries whose note text can be written or corrected afterwards (by its author or the admin)
+const NOTE_KINDS = ["note", "call", "whatsapp", "email", "meeting", "site_visit", "followup"];
+function editActivity(id) {
+  const li = document.querySelector(`li[data-aid="${CSS.escape(id)}"]`); if (!li || li.querySelector(".act-edit")) return;
+  const cur = (S.acts || []).find((x) => x.id === id) || {};
+  const box = li.querySelector(".act-b");
+  const old = box.innerHTML;
+  const n = li.querySelector(".act-note");
+  const form = document.createElement("div"); form.className = "act-edit";
+  form.innerHTML = `<textarea class="inp" rows="3" maxlength="4000" aria-label="Note">${esc(cur.note || (n ? n.textContent : ""))}</textarea>
+    <div class="row" style="gap:6px;margin-top:6px"><button class="btn sm pri" data-x="save">Save</button><button class="btn sm" data-x="cancel">Cancel</button></div>`;
+  if (n) n.replaceWith(form); else box.insertBefore(form, box.querySelector(".when"));
+  const ta = form.querySelector("textarea"); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  form.querySelector('[data-x="cancel"]').onclick = (e) => { e.stopPropagation(); box.innerHTML = old; };
+  form.querySelector('[data-x="save"]').onclick = async (e) => {
+    e.stopPropagation(); const b = e.currentTarget; b.disabled = true;
+    try {
+      const row = await api.updateActivity(id, ta.value.trim());
+      if (S.acts) { const i = S.acts.findIndex((x) => x.id === id); if (i >= 0) S.acts[i] = row; }
+      li.outerHTML = actRow(row); toast("Note saved");
+    } catch (x) { toast(x.message); b.disabled = false; }
+  };
 }
 
 function toLocalInput(s) { const d = new Date(s); const p = (n) => String(n).padStart(2, "0");
@@ -1222,7 +1263,7 @@ async function waAll() {
   const left = Math.max(0, w.limit - w.sentToday - w.queued);
   const ex = waText(targets[0]);
   const kinds = {}; targets.forEach((l) => { const k = waText(l).key; kinds[k] = (kinds[k] || 0) + 1; });
-  const KN = { ask: "ask for requirement details", qualified: "quotation being prepared", quoted: "quotation follow-up", quoted_noref: "quotation follow-up",
+  const KN = { ask: "ask for requirement details", nudge: "reminder (no response yet)", qualified: "quotation being prepared", quoted: "quotation follow-up", quoted_noref: "quotation follow-up",
     won: "thank you for the order", other: "general message" };
   openSheet(`<h3>WhatsApp ${targets.length} lead${targets.length > 1 ? "s" : ""}</h3>
     <p class="s">Each lead gets the message for its stage: ${Object.entries(kinds).map(([k, n]) => `${n} × ${esc(KN[k] || k)}`).join(", ")}.</p>
@@ -1369,9 +1410,9 @@ const COLS = [
   ["received_at", "Received"], ["product", "Product"], ["buyer_name", "Buyer / location"],
   ["mobile", "Mobile"], ["status", "Stage"], ["priority", "Priority"], ["quote", "Quotation"], ["next_followup_at", "Follow-up"], ["assigned_to", "Handled by"],
 ];
-const STAGE_COLOR = { new: "#2E5AA8", contacted: "#9DB0D3", interested: "#6F88B8", quotation_sent: "#3F5E96", negotiation: "#203A6B",
+const STAGE_COLOR = { new: "#2E5AA8", contacted: "#9DB0D3", no_response: "#B7C3D6", interested: "#6F88B8", quotation_sent: "#3F5E96", negotiation: "#203A6B",
   won: "#0F7A4A", lost: "#C98A84", not_reachable: "#C9D2DE", junk: "#E3E8EF" };
-const STAGE_CHIP = { new: "c-new", contacted: "c-prog", interested: "c-prog", not_reachable: "c-prog", quotation_sent: "c-quote", negotiation: "c-quote", won: "c-won", lost: "c-lost", junk: "c-junk" };
+const STAGE_CHIP = { new: "c-new", contacted: "c-prog", no_response: "c-warn", interested: "c-prog", not_reachable: "c-prog", quotation_sent: "c-quote", negotiation: "c-quote", won: "c-won", lost: "c-lost", junk: "c-junk" };
 const stageChip = (s) => `<span class="chp ${STAGE_CHIP[s] || "c-prog"}">${esc(STATUS_L[s] || s)}</span>`;
 const prioChip = (p) => p ? `<span class="chp c-${esc(p)}">${esc(lab(PRIORITY, p))}</span>` : "";
 
@@ -1474,6 +1515,7 @@ function tableHtml() {
 async function paneHtml(id) {
   if (!id) return `<div class="pempty"><img src="data:image/png;base64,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" alt="orbis" height="28"><p>Select a lead on the left to see the buyer's details, call or WhatsApp them, and log the result.</p></div>`;
   const [l, acts, qs] = await Promise.all([api.getLead(id), api.activities(id), api.quotes(id).catch(() => [])]);
+  S.acts = acts;
   if (!l) return `<div class="pempty"><p>This lead was not found.</p></div>`;
   const cl = S.leads.find((x) => x.id === id); if (cl) Object.assign(cl, l); S.cur = l;
   const lq = (qs || [])[0];
@@ -1725,7 +1767,7 @@ document.addEventListener("click", async (e) => {
       await api.addActivity({ lead_id: id, kind: "quote", note: q.note, meta: { no: no + (q.rev ? " R" + q.rev : ""), value: val } });
       const l = S.cur && S.cur.id === id ? S.cur : await api.getLead(id);
       const patch = {};
-      if (["new", "contacted", "interested", "not_reachable"].includes(l.status) && q.status !== "draft") patch.status = "quotation_sent";
+      if (["new", "contacted", "no_response", "interested", "not_reachable"].includes(l.status) && q.status !== "draft") patch.status = "quotation_sent";
       if (val) patch.est_value = val;
       if (Object.keys(patch).length) {
         await api.updateLead(id, patch);
@@ -1754,6 +1796,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (a === "mypw") return changeMyPassword();
+  if (a === "act-edit") return editActivity(id);
   if (a === "wa-all") return waAll();
   if (a === "wa-stat") return waStatSheet();
   if (a === "wa-pause") { try { await api.waPause(el.dataset.on === "1"); await waRenderProgress(false); } catch (x) { toast(x.message); } return; }
